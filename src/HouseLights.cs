@@ -20,6 +20,9 @@ namespace HouseLights
         public AuroraModularElectrolizer electrolizer = null;
         public float[] ranges = null;
         public Color[] colors = null;
+        public bool skipToggle = false;
+        public int appliedState = 0;
+        public bool propsApplied = false;
     }
 
     public class ElectrolizerLightConfig : MelonMod
@@ -27,6 +30,9 @@ namespace HouseLights
         public AuroraLightingSimple electrolizer = null;
         public float[] ranges = null;
         public Color[] colors = null;
+        public bool skipToggle = false;
+        public int appliedState = 0;
+        public bool propsApplied = false;
     }
 
     class HouseLights : MelonMod
@@ -41,6 +47,13 @@ namespace HouseLights
 
 
         public static bool lightsOn = false;
+        // appliedState: 0 unknown, 1 off, 2 on, 3 aurora
+        private static float lastIntensityValue = -1f;
+        private static float lastRangeMultiplier = -1f;
+        private static bool lastWhiteLights;
+        private static bool lastCastShadows;
+        private static bool lastDisableAuroraFlicker;
+        private static bool lastLightAudio;
         public static List<ElectrolizerConfig> electroSources = new List<ElectrolizerConfig>();
         public static List<ElectrolizerLightConfig> electroLightSources = new List<ElectrolizerLightConfig>();
         public static List<GameObject> orgObj = new List<GameObject>();
@@ -62,6 +75,7 @@ namespace HouseLights
         internal static void Init()
         {
             electroSources.Clear();
+            electroLightSources.Clear();
             lightSwitches.Clear();
             lightsOn = false;
         }
@@ -84,6 +98,7 @@ namespace HouseLights
                 newLight.colors[i] = curColor;
             }
 
+            newLight.skipToggle = ShouldSkipToggle(light.gameObject.name);
             electroSources.Add(newLight);
         }
 
@@ -104,6 +119,7 @@ namespace HouseLights
                 newLight.colors[i] = curColor;
             }
 
+            newLight.skipToggle = ShouldSkipToggle(light.gameObject.name);
             electroLightSources.Add(newLight);
         }
 
@@ -173,162 +189,255 @@ namespace HouseLights
             lightsOn = !lightsOn;
         }
 
+        internal static bool ShouldSkipToggle(string name)
+        {
+            return name.Contains("Alarm") ||
+                name.Contains("Headlight") ||
+                name.Contains("Taillight") ||
+                name.Contains("Television") ||
+                name.Contains("Computer") ||
+                name.Contains("Machine") ||
+                name.Contains("ControlBox") ||
+                name.Contains("Interiorlight");
+        }
+
+        internal static void MarkPropsDirty()
+        {
+            for (int e = 0; e < electroSources.Count; e++)
+            {
+                electroSources[e].propsApplied = false;
+                electroSources[e].appliedState = 0;
+            }
+            for (int e = 0; e < electroLightSources.Count; e++)
+            {
+                electroLightSources[e].propsApplied = false;
+                electroLightSources[e].appliedState = 0;
+            }
+        }
+
+        internal static void CheckSettingsChanged()
+        {
+            if (Settings.options.intensityValue != lastIntensityValue ||
+                Settings.options.rangeMultiplier != lastRangeMultiplier ||
+                Settings.options.whiteLights != lastWhiteLights ||
+                Settings.options.castShadows != lastCastShadows ||
+                Settings.options.disableAuroraFlicker != lastDisableAuroraFlicker ||
+                Settings.options.LightAudio != lastLightAudio)
+            {
+                lastIntensityValue = Settings.options.intensityValue;
+                lastRangeMultiplier = Settings.options.rangeMultiplier;
+                lastWhiteLights = Settings.options.whiteLights;
+                lastCastShadows = Settings.options.castShadows;
+                lastDisableAuroraFlicker = Settings.options.disableAuroraFlicker;
+                lastLightAudio = Settings.options.LightAudio;
+                MarkPropsDirty();
+            }
+        }
+
+        internal static void ApplyModularProps(ElectrolizerConfig cfg)
+        {
+            for (int i = 0; i < cfg.electrolizer.m_LocalLights._size; i++)
+            {
+                float cur_range = cfg.ranges[i];
+
+                cur_range *= Settings.options.rangeMultiplier;
+                cur_range = Math.Min(cur_range, 20f);
+
+                cfg.electrolizer.m_LocalLights[i].range = cur_range;
+                cfg.electrolizer.m_HasFlickerSet = !Settings.options.disableAuroraFlicker;
+                ColorHSV curColor = cfg.colors[i];
+
+                if (Settings.options.whiteLights)
+                    curColor.s *= 0.15f;
+
+                cfg.electrolizer.m_LocalLights[i].color = curColor;
+
+                if (Settings.options.castShadows)
+                {
+                    cfg.electrolizer.m_LocalLights[i].shadows = LightShadows.Soft;
+                }
+            }
+            cfg.propsApplied = true;
+        }
+
+        internal static void ApplyModularOn(ElectrolizerConfig cfg)
+        {
+            cfg.electrolizer.UpdateIntensity(1f, Settings.options.intensityValue);
+            cfg.electrolizer.UpdateLight(false);
+            cfg.electrolizer.UpdateEmissiveObjects(false);
+            if (Settings.options.LightAudio)
+            {
+                cfg.electrolizer.UpdateAudio();
+            }
+            else
+            {
+                cfg.electrolizer.StopAudio();
+            }
+            cfg.appliedState = 2;
+        }
+
+        internal static void ApplyModularOff(ElectrolizerConfig cfg)
+        {
+            cfg.electrolizer.UpdateIntensity(1f, 0f);
+            cfg.electrolizer.UpdateLight(true);
+            cfg.electrolizer.UpdateEmissiveObjects(true);
+            cfg.electrolizer.UpdateAudio();
+            cfg.appliedState = 1;
+        }
+
+        internal static void ApplySimpleProps(ElectrolizerLightConfig cfg)
+        {
+            for (int i = 0; i < cfg.electrolizer.m_LocalLights.Length; i++)
+            {
+                float cur_range = cfg.ranges[i];
+
+                cur_range *= Settings.options.rangeMultiplier;
+                cur_range = Math.Min(cur_range, 20f);
+
+                cfg.electrolizer.m_LocalLights[i].range = cur_range;
+
+                ColorHSV curColor = cfg.colors[i];
+
+                if (Settings.options.whiteLights)
+                    curColor.s *= 0.15f;
+
+                cfg.electrolizer.m_LocalLights[i].color = curColor;
+
+                if (Settings.options.castShadows)
+                {
+                    cfg.electrolizer.m_LocalLights[i].shadows = LightShadows.Soft;
+                }
+            }
+            cfg.propsApplied = true;
+        }
+
+        internal static void ApplySimpleOn(ElectrolizerLightConfig cfg)
+        {
+            cfg.electrolizer.m_CurIntensity = Settings.options.intensityValue;
+            cfg.electrolizer.UpdateLight(false);
+            cfg.electrolizer.UpdateEmissiveObjects(false);
+            if (Settings.options.LightAudio)
+            {
+                cfg.electrolizer.UpdateAudio();
+            }
+            else
+            {
+                cfg.electrolizer.StopAudio();
+            }
+            cfg.appliedState = 2;
+        }
+
+        internal static void ApplySimpleOff(ElectrolizerLightConfig cfg)
+        {
+            cfg.electrolizer.m_CurIntensity = 0f;
+            cfg.electrolizer.UpdateLight(true);
+            cfg.electrolizer.UpdateEmissiveObjects(true);
+            cfg.electrolizer.UpdateAudio();
+            cfg.appliedState = 1;
+        }
+
         internal static void UpdateElectroLights(AuroraManager mngr)
         {
+            CheckSettingsChanged();
+
             Vector3 playerPos = GameManager.GetVpFPSPlayer().gameObject.transform.position;
+            bool auroraActive = mngr.AuroraIsActive();
+            float cullSqr = Settings.options.cullDistance * Settings.options.cullDistance;
 
             for (int e = 0; e < electroSources.Count; e++)
             {
-                if (electroSources[e].electrolizer != null && electroSources[e].electrolizer.m_LocalLights != null)
+                ElectrolizerConfig cfg = electroSources[e];
+                if (cfg.electrolizer != null && cfg.electrolizer.m_LocalLights != null)
                 {
-                    float distance = Mathf.Abs(Vector3.Distance(electroSources[e].electrolizer.gameObject.transform.position, playerPos));
+                    Vector3 lightPos = cfg.electrolizer.gameObject.transform.position;
+                    float distSqr = (lightPos - playerPos).sqrMagnitude;
 
-                    if (distance > Settings.options.cullDistance && !mngr.AuroraIsActive())
+                    if (distSqr > cullSqr && !auroraActive)
                     {
-                        electroSources[e].electrolizer.UpdateIntensity(1f, 0f);
-                        electroSources[e].electrolizer.UpdateLight(true);
-                        electroSources[e].electrolizer.UpdateEmissiveObjects(true);
-                        electroSources[e].electrolizer.UpdateAudio();
+                        if (cfg.appliedState != 1)
+                        {
+                            ApplyModularOff(cfg);
+                        }
                         continue;
                     }
-                    
-                    for (int i = 0; i < electroSources[e].electrolizer.m_LocalLights._size; i++)
+
+                    if (!cfg.propsApplied)
                     {
-                        float cur_range = electroSources[e].ranges[i];
-
-                        cur_range *= Settings.options.rangeMultiplier;
-                        cur_range = Math.Min(cur_range, 20f);
-
-                        electroSources[e].electrolizer.m_LocalLights[i].range = cur_range;
-                        electroSources[e].electrolizer.m_HasFlickerSet = !Settings.options.disableAuroraFlicker;
-                        ColorHSV curColor = electroSources[e].colors[i];
-
-                        if (Settings.options.whiteLights)
-                            curColor.s *= 0.15f;
-
-                        electroSources[e].electrolizer.m_LocalLights[i].color = curColor;
-
-                        if (Settings.options.castShadows)
-                        {
-                            electroSources[e].electrolizer.m_LocalLights[i].shadows = LightShadows.Soft;
-                        }
+                        ApplyModularProps(cfg);
                     }
 
-                    if (lightsOn && !mngr.AuroraIsActive())
+                    if (lightsOn && !auroraActive)
                     {
-                        if (!electroSources[e].electrolizer.gameObject.name.Contains("Alarm") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("Headlight") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("Taillight") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("Television") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("Computer") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("Machine") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("ControlBox") &&
-                            !electroSources[e].electrolizer.gameObject.name.Contains("Interiorlight"))
+                        if (!cfg.skipToggle)
                         {
-                            electroSources[e].electrolizer.UpdateIntensity(1f, Settings.options.intensityValue);
-                            electroSources[e].electrolizer.UpdateLight(false);
-                            electroSources[e].electrolizer.UpdateEmissiveObjects(false);
-                            if(Settings.options.LightAudio)
+                            if (cfg.appliedState != 2)
                             {
-                                electroSources[e].electrolizer.UpdateAudio();
+                                ApplyModularOn(cfg);
                             }
-                            else
-                            {
-                                electroSources[e].electrolizer.StopAudio();
-                            }
-                            
-
                         }
                     }
-                    else if (!mngr.AuroraIsActive())
+                    else if (!auroraActive)
                     {
-                        electroSources[e].electrolizer.UpdateIntensity(1f, 0f);
-                        electroSources[e].electrolizer.UpdateLight(true);
-                        electroSources[e].electrolizer.UpdateEmissiveObjects(true);
-                        electroSources[e].electrolizer.UpdateAudio();
+                        if (cfg.appliedState != 1)
+                        {
+                            ApplyModularOff(cfg);
+                        }
                     }
                     else
                     {
-                        electroSources[e].electrolizer.UpdateIntensity(Time.deltaTime, mngr.m_NormalizedActive);
+                        cfg.electrolizer.UpdateIntensity(Time.deltaTime, mngr.m_NormalizedActive);
+                        cfg.appliedState = 3;
                     }
                 }
             }
 
             for (int e = 0; e < electroLightSources.Count; e++)
             {
-                if (electroLightSources[e].electrolizer != null && electroLightSources[e].electrolizer.m_LocalLights != null)
+                ElectrolizerLightConfig cfg = electroLightSources[e];
+                if (cfg.electrolizer != null && cfg.electrolizer.m_LocalLights != null)
                 {
-                    float distance = Mathf.Abs(Vector3.Distance(electroLightSources[e].electrolizer.gameObject.transform.position, playerPos));
+                    Vector3 lightPos = cfg.electrolizer.gameObject.transform.position;
+                    float distSqr = (lightPos - playerPos).sqrMagnitude;
 
-                    if (distance > Settings.options.cullDistance && !mngr.AuroraIsActive())
+                    if (distSqr > cullSqr && !auroraActive)
                     {
-                        electroLightSources[e].electrolizer.m_CurIntensity = 0f;
-                        electroLightSources[e].electrolizer.UpdateLight(true);
-                        electroLightSources[e].electrolizer.UpdateEmissiveObjects(true);
-                        electroLightSources[e].electrolizer.UpdateAudio();
-
+                        if (cfg.appliedState != 1)
+                        {
+                            ApplySimpleOff(cfg);
+                        }
                         continue;
                     }
 
-                    for (int i = 0; i < electroLightSources[e].electrolizer.m_LocalLights.Length; i++)
+                    if (!cfg.propsApplied)
                     {
-                        float cur_range = electroLightSources[e].ranges[i];
-
-                        cur_range *= Settings.options.rangeMultiplier;
-                        cur_range = Math.Min(cur_range, 20f);
-
-                        electroLightSources[e].electrolizer.m_LocalLights[i].range = cur_range;
-
-                        ColorHSV curColor = electroLightSources[e].colors[i];
-
-                        if (Settings.options.whiteLights)
-                            curColor.s *= 0.15f;
-
-                        electroLightSources[e].electrolizer.m_LocalLights[i].color = curColor;
-
-                        if (Settings.options.castShadows)
-                        {
-                            electroLightSources[e].electrolizer.m_LocalLights[i].shadows = LightShadows.Soft;
-                        }
+                        ApplySimpleProps(cfg);
                     }
 
-                    if (lightsOn && !mngr.AuroraIsActive())
+                    if (lightsOn && !auroraActive)
                     {
-                        if (!electroLightSources[e].electrolizer.gameObject.name.Contains("Alarm") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("Headlight") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("Taillight") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("Television") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("Computer") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("Machine") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("ControlBox") &&
-                            !electroLightSources[e].electrolizer.gameObject.name.Contains("Interiorlight"))
+                        if (!cfg.skipToggle)
                         {
-                            electroLightSources[e].electrolizer.m_CurIntensity = Settings.options.intensityValue;
-                            electroLightSources[e].electrolizer.UpdateLight(false);
-                            electroLightSources[e].electrolizer.UpdateEmissiveObjects(false);
-                            if (Settings.options.LightAudio)
+                            if (cfg.appliedState != 2)
                             {
-                                electroSources[e].electrolizer.UpdateAudio();
-                            }
-                            else
-                            {
-                                electroSources[e].electrolizer.StopAudio();
+                                ApplySimpleOn(cfg);
                             }
                         }
                     }
-                    else if (!mngr.AuroraIsActive())
+                    else if (!auroraActive)
                     {
-                        electroLightSources[e].electrolizer.m_CurIntensity = 0f;
-                        electroLightSources[e].electrolizer.UpdateLight(true);
-                        electroLightSources[e].electrolizer.UpdateEmissiveObjects(true);
-                        electroLightSources[e].electrolizer.UpdateAudio();
+                        if (cfg.appliedState != 1)
+                        {
+                            ApplySimpleOff(cfg);
+                        }
                     }
                     else
                     {
-                        electroLightSources[e].electrolizer.UpdateIntensity(Time.deltaTime);
+                        cfg.electrolizer.UpdateIntensity(Time.deltaTime);
+                        cfg.appliedState = 3;
                     }
                 }
             }
+
         }
 
         internal static void RegisterCommands()

@@ -96,7 +96,7 @@ namespace HouseLights
                     return;
                 }
 
-                if (HouseLights.electroSources.Count > 0)
+                if (HouseLights.electroSources.Count > 0 || HouseLights.electroLightSources.Count > 0)
                 {
                     HouseLights.UpdateElectroLights(__instance);
                 }
